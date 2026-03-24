@@ -63,6 +63,23 @@ struct orgtype
   }
 };
 
+/*** Livox ***/
+namespace livox_ros
+{
+struct EIGEN_ALIGN16 Point
+{
+  PCL_ADD_POINT4D;
+  float intensity;
+  std::uint8_t tag;
+  std::uint8_t line;
+  double timestamp;
+  EIGEN_MAKE_ALIGNED_OPERATOR_NEW
+};
+} // namespace livox_ros
+POINT_CLOUD_REGISTER_POINT_STRUCT(livox_ros::Point,
+                                  (float, x, x)(float, y, y)(float, z, z)(float, intensity, intensity)(std::uint8_t, tag, tag)(std::uint8_t, line, line)(double, timestamp, timestamp))
+/****************/
+
 /*** Velodyne ***/
 namespace velodyne_ros
 {
@@ -173,6 +190,7 @@ public:
 
 private:
   void avia_handler(const livox_ros_driver2::msg::CustomMsg::SharedPtr &msg);
+  void avia_handler(const sensor_msgs::msg::PointCloud2::ConstSharedPtr &msg);
   void oust64_handler(const sensor_msgs::msg::PointCloud2::ConstSharedPtr &msg);
   void velodyne_handler(const sensor_msgs::msg::PointCloud2::ConstSharedPtr &msg);
   void xt32_handler(const sensor_msgs::msg::PointCloud2::ConstSharedPtr &msg);
