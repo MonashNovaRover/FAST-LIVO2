@@ -79,6 +79,7 @@ public:
     }
   }
 };
+using VPData = std::pair<VOXEL_LOCATION, VOXEL_POINTS *>;
 
 class VIOManager
 {
@@ -123,7 +124,9 @@ public:
   Eigen::MatrixXd K, H_sub_inv;
 
   ofstream fout_camera, fout_colmap;
-  unordered_map<VOXEL_LOCATION, VOXEL_POINTS *> feat_map;
+  std::unordered_map<VOXEL_LOCATION, typename std::list<VPData>::iterator> vp_map_;
+  std::list<VPData> vp_data_;
+  int lru_size_ = 1000000;
   unordered_map<VOXEL_LOCATION, int> sub_feat_map; 
   unordered_map<int, Warp *> warp_map;
   vector<VisualPoint *> retrieve_voxel_points;
@@ -142,8 +145,8 @@ public:
   ~VIOManager();
   void updateStateInverse(cv::Mat img, int level);
   void updateState(cv::Mat img, int level);
-  void processFrame(cv::Mat &img, vector<pointWithVar> &pg, const unordered_map<VOXEL_LOCATION, VoxelOctoTree *> &feat_map, double img_time);
-  void retrieveFromVisualSparseMap(cv::Mat img, vector<pointWithVar> &pg, const unordered_map<VOXEL_LOCATION, VoxelOctoTree *> &plane_map);
+  void processFrame(cv::Mat &img, std::vector<pointWithVar> &pg, const std::unordered_map<VOXEL_LOCATION, typename std::list<VMData>::iterator> &vm_map, double img_time);
+  void retrieveFromVisualSparseMap(cv::Mat img, std::vector<pointWithVar> &pg, const std::unordered_map<VOXEL_LOCATION, typename std::list<VMData>::iterator> &vm_map);
   void generateVisualMapPoints(cv::Mat img, vector<pointWithVar> &pg);
   void setImuToLidarExtrinsic(const V3D &transl, const M3D &rot);
   void setLidarToCameraExtrinsic(vector<double> &R, vector<double> &P);
@@ -163,8 +166,8 @@ public:
   void insertPointIntoVoxelMap(VisualPoint *pt_new);
   void plotTrackedPoints();
   void updateFrameState(StatesGroup state);
-  void projectPatchFromRefToCur(const unordered_map<VOXEL_LOCATION, VoxelOctoTree *> &plane_map);
-  void updateReferencePatch(const unordered_map<VOXEL_LOCATION, VoxelOctoTree *> &plane_map);
+  void projectPatchFromRefToCur();
+  void updateReferencePatch(const std::unordered_map<VOXEL_LOCATION, typename std::list<VMData>::iterator> &vm_map);
   void precomputeReferencePatches(int level);
   void dumpDataForColmap();
   double calculateNCC(float *ref_patch, float *cur_patch, int patch_size);

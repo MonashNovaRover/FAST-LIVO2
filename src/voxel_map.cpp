@@ -408,7 +408,7 @@ void VoxelMapManager::StateEstimation(StatesGroup &state_propagat)
 
     // double t1 = omp_get_wtime();
 
-    BuildResidualListOMP(pv_list_, ptpl_list_);
+    BuildResidualListLRU(pv_list_, ptpl_list_);
 
     // build_residual_time += omp_get_wtime() - t1;
 
@@ -581,28 +581,39 @@ void VoxelMapManager::BuildVoxelMap()
       if (loc_xyz[j] < 0) { loc_xyz[j] -= 1.0; }
     }
     VOXEL_LOCATION position((int64_t)loc_xyz[0], (int64_t)loc_xyz[1], (int64_t)loc_xyz[2]);
-    auto iter = voxel_map_.find(position);
-    if (iter != voxel_map_.end())
+    auto iter = vm_map_.find(position);
+    if (iter != vm_map_.end())
     {
-      voxel_map_[position]->temp_points_.push_back(p_v);
-      voxel_map_[position]->new_points_++;
+      vm_map_[position]->second->temp_points_.push_back(p_v);
+      vm_map_[position]->second->new_points_++;
+      vm_data_.splice(vm_data_.begin(), vm_data_, iter->second);
+      iter->second = vm_data_.begin();
     }
     else
     {
       VoxelOctoTree *octo_tree = new VoxelOctoTree(max_layer, 0, layer_init_num[0], max_points_num, planer_threshold);
-      voxel_map_[position] = octo_tree;
-      voxel_map_[position]->quater_length_ = voxel_size / 4;
-      voxel_map_[position]->voxel_center_[0] = (0.5 + position.x) * voxel_size;
-      voxel_map_[position]->voxel_center_[1] = (0.5 + position.y) * voxel_size;
-      voxel_map_[position]->voxel_center_[2] = (0.5 + position.z) * voxel_size;
-      voxel_map_[position]->temp_points_.push_back(p_v);
-      voxel_map_[position]->new_points_++;
-      voxel_map_[position]->layer_init_num_ = layer_init_num;
+      vm_data_.push_front({position, {octo_tree}});
+      vm_map_.insert({position, vm_data_.begin()});
+      vm_map_[position]->second->quater_length_ = voxel_size / 4;
+      vm_map_[position]->second->voxel_center_[0] = (0.5 + position.x) * voxel_size;
+      vm_map_[position]->second->voxel_center_[1] = (0.5 + position.y) * voxel_size;
+      vm_map_[position]->second->voxel_center_[2] = (0.5 + position.z) * voxel_size;
+      vm_map_[position]->second->temp_points_.push_back(p_v);
+      vm_map_[position]->second->new_points_++;
+      vm_map_[position]->second->layer_init_num_ = layer_init_num;
+
+      // LRU
+      if (vm_data_.size() >= lru_size_)
+      {
+        vm_map_.erase(vm_data_.back().first);
+        delete vm_data_.back().second;
+        vm_data_.pop_back();
+      }
     }
   }
-  for (auto iter = voxel_map_.begin(); iter != voxel_map_.end(); ++iter)
+  for (auto iter = vm_map_.begin(); iter != vm_map_.end(); ++iter)
   {
-    iter->second->init_octo_tree();
+    iter->second->second->init_octo_tree();
   }
 }
 
@@ -640,23 +651,37 @@ void VoxelMapManager::UpdateVoxelMap(const std::vector<pointWithVar> &input_poin
       if (loc_xyz[j] < 0) { loc_xyz[j] -= 1.0; }
     }
     VOXEL_LOCATION position((int64_t)loc_xyz[0], (int64_t)loc_xyz[1], (int64_t)loc_xyz[2]);
-    auto iter = voxel_map_.find(position);
-    if (iter != voxel_map_.end()) { voxel_map_[position]->UpdateOctoTree(p_v); }
+    auto iter = vm_map_.find(position);
+    if (iter != vm_map_.end())
+    {
+      vm_map_[position]->second->UpdateOctoTree(p_v);
+      vm_data_.splice(vm_data_.begin(), vm_data_, iter->second);
+      iter->second = vm_data_.begin();
+    }
     else
     {
       VoxelOctoTree *octo_tree = new VoxelOctoTree(max_layer, 0, layer_init_num[0], max_points_num, planer_threshold);
-      voxel_map_[position] = octo_tree;
-      voxel_map_[position]->layer_init_num_ = layer_init_num;
-      voxel_map_[position]->quater_length_ = voxel_size / 4;
-      voxel_map_[position]->voxel_center_[0] = (0.5 + position.x) * voxel_size;
-      voxel_map_[position]->voxel_center_[1] = (0.5 + position.y) * voxel_size;
-      voxel_map_[position]->voxel_center_[2] = (0.5 + position.z) * voxel_size;
-      voxel_map_[position]->UpdateOctoTree(p_v);
+      vm_data_.push_front({position, {octo_tree}});
+      vm_map_.insert({position, vm_data_.begin()});
+
+      // LRU
+      if (vm_data_.size() >= lru_size_) {
+        vm_map_.erase(vm_data_.back().first);
+        delete vm_data_.back().second;
+        vm_data_.pop_back();
+      }
+
+      vm_map_[position]->second->quater_length_ = voxel_size / 4;
+      vm_map_[position]->second->voxel_center_[0] = (0.5 + position.x) * voxel_size;
+      vm_map_[position]->second->voxel_center_[1] = (0.5 + position.y) * voxel_size;
+      vm_map_[position]->second->voxel_center_[2] = (0.5 + position.z) * voxel_size;
+      vm_map_[position]->second->layer_init_num_ = layer_init_num;
+      vm_map_[position]->second->UpdateOctoTree(p_v);
     }
   }
 }
 
-void VoxelMapManager::BuildResidualListOMP(std::vector<pointWithVar> &pv_list, std::vector<PointToPlane> &ptpl_list)
+void VoxelMapManager::BuildResidualListLRU(std::vector<pointWithVar> &pv_list, std::vector<PointToPlane> &ptpl_list)
 {
   int max_layer = config_setting_.max_layer_;
   double voxel_size = config_setting_.max_voxel_size_;
@@ -685,10 +710,10 @@ void VoxelMapManager::BuildResidualListOMP(std::vector<pointWithVar> &pv_list, s
       if (loc_xyz[j] < 0) { loc_xyz[j] -= 1.0; }
     }
     VOXEL_LOCATION position((int64_t)loc_xyz[0], (int64_t)loc_xyz[1], (int64_t)loc_xyz[2]);
-    auto iter = voxel_map_.find(position);
-    if (iter != voxel_map_.end())
+    auto iter = vm_map_.find(position);
+    if (iter != vm_map_.end())
     {
-      VoxelOctoTree *current_octo = iter->second;
+      VoxelOctoTree *current_octo = iter->second->second;
       PointToPlane single_ptpl;
       bool is_sucess = false;
       double prob = 0;
@@ -702,8 +727,8 @@ void VoxelMapManager::BuildResidualListOMP(std::vector<pointWithVar> &pv_list, s
         else if (loc_xyz[1] < (current_octo->voxel_center_[1] - current_octo->quater_length_)) { near_position.y = near_position.y - 1; }
         if (loc_xyz[2] > (current_octo->voxel_center_[2] + current_octo->quater_length_)) { near_position.z = near_position.z + 1; }
         else if (loc_xyz[2] < (current_octo->voxel_center_[2] - current_octo->quater_length_)) { near_position.z = near_position.z - 1; }
-        auto iter_near = voxel_map_.find(near_position);
-        if (iter_near != voxel_map_.end()) { build_single_residual(pv, iter_near->second, 0, is_sucess, prob, single_ptpl); }
+        auto iter_near = vm_map_.find(near_position);
+        if (iter_near != vm_map_.end()) { build_single_residual(pv, iter_near->second->second, 0, is_sucess, prob, single_ptpl); }
       }
       if (is_sucess)
       {
@@ -810,9 +835,9 @@ void VoxelMapManager::pubVoxelMap()
   visualization_msgs::msg::MarkerArray voxel_plane;
   voxel_plane.markers.reserve(1000000);
   std::vector<VoxelPlane> pub_plane_list;
-  for (auto iter = voxel_map_.begin(); iter != voxel_map_.end(); iter++)
+  for (auto iter = vm_map_.begin(); iter != vm_map_.end(); iter++)
   {
-    GetUpdatePlane(iter->second, config_setting_.max_layer_, pub_plane_list);
+    GetUpdatePlane(iter->second->second, config_setting_.max_layer_, pub_plane_list);
   }
   for (size_t i = 0; i < pub_plane_list.size(); i++)
   {
@@ -939,49 +964,49 @@ void VoxelMapManager::mapJet(double v, double vmin, double vmax, uint8_t &r, uin
 
 void VoxelMapManager::mapSliding()
 {
-  if((position_last_ - last_slide_position).norm() < config_setting_.sliding_thresh)
-  {
-    std::cout<<RED<<"[DEBUG]: Last sliding length "<<(position_last_ - last_slide_position).norm()<<RESET<<"\n";
-    return;
-  }
+  // if((position_last_ - last_slide_position).norm() < config_setting_.sliding_thresh)
+  // {
+  //   std::cout<<RED<<"[DEBUG]: Last sliding length "<<(position_last_ - last_slide_position).norm()<<RESET<<"\n";
+  //   return;
+  // }
 
-  //get global id now
-  last_slide_position = position_last_;
-  double t_sliding_start = omp_get_wtime();
-  float loc_xyz[3];
-  for (int j = 0; j < 3; j++)
-  {
-    loc_xyz[j] = position_last_[j] / config_setting_.max_voxel_size_;
-    if (loc_xyz[j] < 0) { loc_xyz[j] -= 1.0; }
-  }
-  // VOXEL_LOCATION position((int64_t)loc_xyz[0], (int64_t)loc_xyz[1], (int64_t)loc_xyz[2]);//discrete global
-  clearMemOutOfMap((int64_t)loc_xyz[0] + config_setting_.half_map_size, (int64_t)loc_xyz[0] - config_setting_.half_map_size,
-                    (int64_t)loc_xyz[1] + config_setting_.half_map_size, (int64_t)loc_xyz[1] - config_setting_.half_map_size,
-                    (int64_t)loc_xyz[2] + config_setting_.half_map_size, (int64_t)loc_xyz[2] - config_setting_.half_map_size);
-  double t_sliding_end = omp_get_wtime();
-  std::cout<<RED<<"[DEBUG]: Map sliding using "<<t_sliding_end - t_sliding_start<<" secs"<<RESET<<"\n";
-  return;
+  // //get global id now
+  // last_slide_position = position_last_;
+  // double t_sliding_start = omp_get_wtime();
+  // float loc_xyz[3];
+  // for (int j = 0; j < 3; j++)
+  // {
+  //   loc_xyz[j] = position_last_[j] / config_setting_.max_voxel_size_;
+  //   if (loc_xyz[j] < 0) { loc_xyz[j] -= 1.0; }
+  // }
+  // // VOXEL_LOCATION position((int64_t)loc_xyz[0], (int64_t)loc_xyz[1], (int64_t)loc_xyz[2]);//discrete global
+  // clearMemOutOfMap((int64_t)loc_xyz[0] + config_setting_.half_map_size, (int64_t)loc_xyz[0] - config_setting_.half_map_size,
+  //                   (int64_t)loc_xyz[1] + config_setting_.half_map_size, (int64_t)loc_xyz[1] - config_setting_.half_map_size,
+  //                   (int64_t)loc_xyz[2] + config_setting_.half_map_size, (int64_t)loc_xyz[2] - config_setting_.half_map_size);
+  // double t_sliding_end = omp_get_wtime();
+  // std::cout<<RED<<"[DEBUG]: Map sliding using "<<t_sliding_end - t_sliding_start<<" secs"<<RESET<<"\n";
+  // return;
 }
 
 void VoxelMapManager::clearMemOutOfMap(const int& x_max,const int& x_min,const int& y_max,const int& y_min,const int& z_max,const int& z_min )
 {
-  int delete_voxel_cout = 0;
-  // double delete_time = 0;
-  // double last_delete_time = 0;
-  for (auto it = voxel_map_.begin(); it != voxel_map_.end(); )
-  {
-    const VOXEL_LOCATION& loc = it->first;
-    bool should_remove = loc.x > x_max || loc.x < x_min || loc.y > y_max || loc.y < y_min || loc.z > z_max || loc.z < z_min;
-    if (should_remove){
-      // last_delete_time = omp_get_wtime();
-      delete it->second;
-      it = voxel_map_.erase(it);
-      // delete_time += omp_get_wtime() - last_delete_time;
-      delete_voxel_cout++;
-    } else {
-      ++it;
-    }
-  }
-  std::cout<<RED<<"[DEBUG]: Delete "<<delete_voxel_cout<<" root voxels"<<RESET<<"\n";
-  // std::cout<<RED<<"[DEBUG]: Delete "<<delete_voxel_cout<<" voxels using "<<delete_time<<" s"<<RESET<<"\n";
+  // int delete_voxel_cout = 0;
+  // // double delete_time = 0;
+  // // double last_delete_time = 0;
+  // for (auto it = voxel_map_.begin(); it != voxel_map_.end(); )
+  // {
+  //   const VOXEL_LOCATION& loc = it->first;
+  //   bool should_remove = loc.x > x_max || loc.x < x_min || loc.y > y_max || loc.y < y_min || loc.z > z_max || loc.z < z_min;
+  //   if (should_remove){
+  //     // last_delete_time = omp_get_wtime();
+  //     delete it->second;
+  //     it = voxel_map_.erase(it);
+  //     // delete_time += omp_get_wtime() - last_delete_time;
+  //     delete_voxel_cout++;
+  //   } else {
+  //     ++it;
+  //   }
+  // }
+  // std::cout<<RED<<"[DEBUG]: Delete "<<delete_voxel_cout<<" root voxels"<<RESET<<"\n";
+  // // std::cout<<RED<<"[DEBUG]: Delete "<<delete_voxel_cout<<" voxels using "<<delete_time<<" s"<<RESET<<"\n";
 }

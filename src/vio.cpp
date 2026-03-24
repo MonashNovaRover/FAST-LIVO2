@@ -23,8 +23,9 @@ VIOManager::~VIOManager()
   delete visual_submap;
   for (auto& pair : warp_map) delete pair.second;
   warp_map.clear();
-  for (auto& pair : feat_map) delete pair.second;
-  feat_map.clear();
+  for (auto &pair : vp_map_) delete pair.second->second;
+  vp_map_.clear();
+  vp_data_.clear();
 }
 
 void VIOManager::setImuToLidarExtrinsic(const V3D &transl, const M3D &rot)
@@ -236,17 +237,28 @@ void VIOManager::insertPointIntoVoxelMap(VisualPoint *pt_new)
     if (loc_xyz[j] < 0) { loc_xyz[j] -= 1.0; }
   }
   VOXEL_LOCATION position((int64_t)loc_xyz[0], (int64_t)loc_xyz[1], (int64_t)loc_xyz[2]);
-  auto iter = feat_map.find(position);
-  if (iter != feat_map.end())
+  auto iter = vp_map_.find(position);
+  if (iter != vp_map_.end())
   {
-    iter->second->voxel_points.push_back(pt_new);
-    iter->second->count++;
+    iter->second->second->voxel_points.push_back(pt_new);
+    iter->second->second->count++;
+    vp_data_.splice(vp_data_.begin(), vp_data_, iter->second);
+    iter->second = vp_data_.begin();
   }
   else
   {
     VOXEL_POINTS *ot = new VOXEL_POINTS(0);
     ot->voxel_points.push_back(pt_new);
-    feat_map[position] = ot;
+    vp_data_.push_front({position, {ot}});
+    vp_map_.insert({position, vp_data_.begin()});
+
+    // LRU
+    if (vp_data_.size() >= lru_size_)
+    {
+      vp_map_.erase(vp_data_.back().first);
+      delete vp_data_.back().second;
+      vp_data_.pop_back();
+    }
   }
 }
 
@@ -350,9 +362,9 @@ double VIOManager::calculateNCC(float *ref_patch, float *cur_patch, int patch_si
   return numerator / sqrt(demoniator1 * demoniator2 + 1e-10);
 }
 
-void VIOManager::retrieveFromVisualSparseMap(cv::Mat img, vector<pointWithVar> &pg, const unordered_map<VOXEL_LOCATION, VoxelOctoTree *> &plane_map)
+void VIOManager::retrieveFromVisualSparseMap(cv::Mat img, vector<pointWithVar> &pg, const unordered_map<VOXEL_LOCATION, typename std::list<VMData>::iterator> &vm_map)
 {
-  if (feat_map.size() <= 0) return;
+  if (vp_map_.size() <= 0) return;
   double ts0 = omp_get_wtime();
 
   // pg_down->reserve(feat_map.size());
@@ -443,13 +455,13 @@ void VIOManager::retrieveFromVisualSparseMap(cv::Mat img, vector<pointWithVar> &
     VOXEL_LOCATION position = iter.first;
 
     // double t4 = omp_get_wtime();
-    auto corre_voxel = feat_map.find(position);
+    auto corre_voxel = vp_map_.find(position);
     // double t5 = omp_get_wtime();
 
-    if (corre_voxel != feat_map.end())
+    if (corre_voxel != vp_map_.end())
     {
       bool voxel_in_fov = false;
-      std::vector<VisualPoint *> &voxel_points = corre_voxel->second->voxel_points;
+      std::vector<VisualPoint *> &voxel_points = corre_voxel->second->second->voxel_points;
       int voxel_num = voxel_points.size();
 
       for (int i = 0; i < voxel_num; i++)
@@ -517,12 +529,12 @@ void VIOManager::retrieveFromVisualSparseMap(cv::Mat img, vector<pointWithVar> &
         auto corre_sub_feat_map = sub_feat_map.find(sample_pos);
         if (corre_sub_feat_map != sub_feat_map.end()) break;
 
-        auto corre_feat_map = feat_map.find(sample_pos);
-        if (corre_feat_map != feat_map.end())
+        auto corre_feat_map = vp_map_.find(sample_pos);
+        if (corre_feat_map != vp_map_.end())
         {
           bool voxel_in_fov = false;
 
-          std::vector<VisualPoint *> &voxel_points = corre_feat_map->second->voxel_points;
+          std::vector<VisualPoint *> &voxel_points = corre_feat_map->second->second->voxel_points;
           int voxel_num = voxel_points.size();
           if (voxel_num == 0) continue;
 
@@ -570,13 +582,12 @@ void VIOManager::retrieveFromVisualSparseMap(cv::Mat img, vector<pointWithVar> &
         else
         {
           VOXEL_LOCATION sample_pos(loc_xyz[0], loc_xyz[1], loc_xyz[2]);
-          auto iter = plane_map.find(sample_pos);
-          if (iter != plane_map.end())
+          auto iter = vm_map.find(sample_pos);
+          if (iter != vm_map.end())
           {
             VoxelOctoTree *current_octo;
-            current_octo = iter->second->find_correspond(sample_point_w);
-            if (current_octo->plane_ptr_->is_plane_)
-            {
+            current_octo = iter->second->second->find_correspond(sample_point_w);
+            if (current_octo->plane_ptr_->is_plane_) {
               pointWithVar plane_center;
               VoxelPlane &plane = *current_octo->plane_ptr_;
               plane_center.point_w = plane.center_;
@@ -771,6 +782,22 @@ void VIOManager::retrieveFromVisualSparseMap(cv::Mat img, vector<pointWithVar> &
       visual_submap->inv_expo_list.push_back(ref_ftr->inv_expo_time_);
 
       // t_5 += omp_get_wtime() - t_1;
+
+      // LRU update
+      float update_xyz[3];
+      for (int j = 0; j < 3; j++)
+      {
+        update_xyz[j] = pt->pos_[j] / voxel_size;
+        if (update_xyz[j] < 0) { update_xyz[j] -= 1.0; }
+      }
+      VOXEL_LOCATION update_position((int64_t)update_xyz[0], (int64_t)update_xyz[1], (int64_t)update_xyz[2]);
+      auto update_iter = vp_map_.find(update_position);
+      if (update_iter != vp_map_.end())
+      {
+        // move to the front of LRU list
+        vp_data_.splice(vp_data_.begin(), vp_data_, update_iter->second);
+        update_iter->second = vp_data_.begin();
+      }
     }
   }
   total_points = visual_submap->voxel_points.size();
@@ -967,7 +994,7 @@ void VIOManager::updateVisualMapPoints(cv::Mat img)
   printf("[ VIO ] Update %d points in visual submap\n", update_num);
 }
 
-void VIOManager::updateReferencePatch(const unordered_map<VOXEL_LOCATION, VoxelOctoTree *> &plane_map)
+void VIOManager::updateReferencePatch(const unordered_map<VOXEL_LOCATION, typename std::list<VMData>::iterator> &vm_map)
 {
   if (total_points == 0) return;
 
@@ -988,11 +1015,11 @@ void VIOManager::updateReferencePatch(const unordered_map<VOXEL_LOCATION, VoxelO
       if (loc_xyz[j] < 0) { loc_xyz[j] -= 1.0; }
     }
     VOXEL_LOCATION position((int64_t)loc_xyz[0], (int64_t)loc_xyz[1], (int64_t)loc_xyz[2]);
-    auto iter = plane_map.find(position);
-    if (iter != plane_map.end())
+    auto iter = vm_map.find(position);
+    if (iter != vm_map.end())
     {
       VoxelOctoTree *current_octo;
-      current_octo = iter->second->find_correspond(p_w);
+      current_octo = iter->second->second->find_correspond(p_w);
       if (current_octo->plane_ptr_->is_plane_)
       {
         VoxelPlane &plane = *current_octo->plane_ptr_;
@@ -1100,7 +1127,7 @@ void VIOManager::updateReferencePatch(const unordered_map<VOXEL_LOCATION, VoxelO
   }
 }
 
-void VIOManager::projectPatchFromRefToCur(const unordered_map<VOXEL_LOCATION, VoxelOctoTree *> &plane_map)
+void VIOManager::projectPatchFromRefToCur()
 {
   if (total_points == 0) return;
   // if(new_frame_->id_ != 2) return; //124
@@ -1784,7 +1811,7 @@ void VIOManager::dumpDataForColmap()
   cnt++;
 }
 
-void VIOManager::processFrame(cv::Mat &img, vector<pointWithVar> &pg, const unordered_map<VOXEL_LOCATION, VoxelOctoTree *> &feat_map, double img_time)
+void VIOManager::processFrame(cv::Mat &img, vector<pointWithVar> &pg, const unordered_map<VOXEL_LOCATION, typename std::list<VMData>::iterator> &vm_map, double img_time)
 {
   if (width != img.cols || height != img.rows)
   {
@@ -1804,7 +1831,7 @@ void VIOManager::processFrame(cv::Mat &img, vector<pointWithVar> &pg, const unor
 
   double t1 = omp_get_wtime();
 
-  retrieveFromVisualSparseMap(img, pg, feat_map);
+  retrieveFromVisualSparseMap(img, pg, vm_map);
 
   double t2 = omp_get_wtime();
 
@@ -1815,10 +1842,10 @@ void VIOManager::processFrame(cv::Mat &img, vector<pointWithVar> &pg, const unor
   generateVisualMapPoints(img, pg);
 
   double t4 = omp_get_wtime();
-  
+
   plotTrackedPoints();
 
-  if (plot_flag) projectPatchFromRefToCur(feat_map);
+  if (plot_flag) projectPatchFromRefToCur();
 
   double t5 = omp_get_wtime();
 
@@ -1826,7 +1853,7 @@ void VIOManager::processFrame(cv::Mat &img, vector<pointWithVar> &pg, const unor
 
   double t6 = omp_get_wtime();
 
-  updateReferencePatch(feat_map);
+  updateReferencePatch(vm_map);
 
   double t7 = omp_get_wtime();
   
@@ -1852,7 +1879,7 @@ void VIOManager::processFrame(cv::Mat &img, vector<pointWithVar> &pg, const unor
   printf("\033[1;34m+-------------------------------------------------------------+\033[0m\n");
   printf("\033[1;34m|                         VIO Time                            |\033[0m\n");
   printf("\033[1;34m+-------------------------------------------------------------+\033[0m\n");
-  printf("\033[1;34m| %-29s | %-27zu |\033[0m\n", "Sparse Map Size", feat_map.size());
+  printf("\033[1;34m| %-29s | %-27zu |\033[0m\n", "Sparse Map Size", vm_map.size());
   printf("\033[1;34m+-------------------------------------------------------------+\033[0m\n");
   printf("\033[1;34m| %-29s | %-27s |\033[0m\n", "Algorithm Stage", "Time (secs)");
   printf("\033[1;34m+-------------------------------------------------------------+\033[0m\n");
